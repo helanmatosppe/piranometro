@@ -12,6 +12,8 @@
     rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
   <style>
     :root {
       --night: #0B1220;
@@ -251,6 +253,23 @@
       color: var(--ink)
     }
 
+    .reset-zoom {
+      background: var(--panel-2);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 12px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: .15s
+    }
+
+    .reset-zoom:hover {
+      color: var(--sun);
+      border-color: var(--sun)
+    }
+
     .chart-wrap {
       position: relative;
       height: 340px
@@ -362,13 +381,15 @@
     <div class="panel-head">
       <div>
         <h2>Irradiância global horizontal</h2>
-        <div class="hint">Horário local (America/São_Paulo)</div>
+        <div class="hint">Horário local (America/São_Paulo) · arraste no gráfico para dar zoom</div>
       </div>
       <div class="seg" id="seg">
+        <button data-h="1">1 h</button>
         <button data-h="6" class="on">6 h</button>
         <button data-h="24">24 h</button>
         <button data-h="72">3 dias</button>
       </div>
+      <button id="resetZoom" class="reset-zoom" style="display:none">↺ redefinir zoom</button>
     </div>
     <div class="chart-wrap">
       <canvas id="chart"></canvas>
@@ -391,6 +412,14 @@
     const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxodGtsb2hwaHplYmV3bndya2pqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI4NzIwMDAsImV4cCI6MjA5ODQ0ODAwMH0.L_EXFrgV6r0xVIEfiOw_WsTODCGuxpvMx3Rjtjk3bY4";
     const DEVICE_ID = "piranometro_ufrj_macae";
     const EXPECTED_PER_DAY = 1440; // 1 leitura/min
+
+    // Teto do eixo Y do gráfico = 10% acima do máximo de GHI já medido publicamente.
+    // Referência: 1822 W/m² — máximo de irradiância global horizontal registrado em
+    // território brasileiro (pico por cloud enhancement), Atlas Brasileiro de Energia
+    // Solar, 2ª ed. (INPE/LABREN, 2017). O RJ está contido nesse conjunto (validação
+    // com estações SONDA/INMET). Ajuste GHI_MAX_MEDIDO se houver um valor só do RJ.
+    const GHI_MAX_MEDIDO = 1822;                      // W/m²
+    const Y_MAX = Math.round(GHI_MAX_MEDIDO * 1.10);  // = 2004 W/m²
 
     let chart, currentHours = 6;
 
@@ -502,22 +531,43 @@
         responsive: true, maintainAspectRatio: false, animation: { duration: 300 },
         scales: {
           x: {
-            type: 'time', time: { unit: currentHours <= 6 ? 'hour' : currentHours <= 24 ? 'hour' : 'day', displayFormats: { hour: 'HH:mm', day: 'dd/MM' }, tooltipFormat: 'dd/MM HH:mm' },
+            type: 'time', time: { unit: currentHours <= 1 ? 'minute' : currentHours <= 24 ? 'hour' : 'day', displayFormats: { minute: 'HH:mm', hour: 'HH:mm', day: 'dd/MM' }, tooltipFormat: 'dd/MM HH:mm' },
             adapters: {}, grid: { color: '#1a2436' }, ticks: { color: '#8A97AD', font: { family: 'IBM Plex Mono', size: 11 }, maxRotation: 0 }
           },
-          y: { beginAtZero: true, suggestedMax: 100, grid: { color: '#1a2436' }, ticks: { color: '#8A97AD', font: { family: 'IBM Plex Mono', size: 11 } }, title: { display: true, text: 'W/m²', color: '#5C687E', font: { family: 'IBM Plex Sans', size: 11 } } }
+          y: { beginAtZero: true, max: Y_MAX, grid: { color: '#1a2436' }, ticks: { color: '#8A97AD', font: { family: 'IBM Plex Mono', size: 11 } }, title: { display: true, text: 'W/m²', color: '#5C687E', font: { family: 'IBM Plex Sans', size: 11 } } }
         },
         plugins: {
           legend: { display: false }, tooltip: {
             backgroundColor: '#0F1725', borderColor: '#233149', borderWidth: 1, titleColor: '#E8EDF7', bodyColor: '#FFB020',
             titleFont: { family: 'IBM Plex Mono' }, bodyFont: { family: 'IBM Plex Mono' }, padding: 10,
             callbacks: { label: c => Math.round(c.parsed.y) + ' W/m²' }
+          },
+          zoom: {
+            zoom: {
+              drag: { enabled: true, backgroundColor: 'rgba(255,176,32,0.15)', borderColor: '#FFB020', borderWidth: 1 },
+              wheel: { enabled: true },
+              pinch: { enabled: true },
+              mode: 'xy'
+            },
+            onZoomComplete: ({ chart }) => {
+              document.getElementById('resetZoom').style.display = chart.isZoomedOrPanned() ? 'inline-flex' : 'none';
+            }
           }
         }
       };
 
-      if (chart) { chart.data = data; chart.options = opts; chart.update(); }
-      else chart = new Chart(document.getElementById('chart'), { type: 'line', data, options: opts });
+      if (chart && chart.__hours === currentHours) {
+        // refresh no mesmo intervalo: só atualiza os dados, preservando o zoom do usuário
+        chart.data = data;
+        chart.update('none');
+      } else if (chart) {
+        chart.__hours = currentHours;
+        chart.data = data; chart.options = opts; chart.update();
+        document.getElementById('resetZoom').style.display = 'none';
+      } else {
+        chart = new Chart(document.getElementById('chart'), { type: 'line', data, options: opts });
+        chart.__hours = currentHours;
+      }
     }
 
     async function load() {
@@ -545,6 +595,11 @@
       currentHours = +e.target.dataset.h;
       load();
     });
+
+    // zoom: duplo-clique no gráfico ou o botão "redefinir" voltam à escala cheia
+    const hideReset = () => { document.getElementById('resetZoom').style.display = 'none'; };
+    document.getElementById('chart').addEventListener('dblclick', () => { if (chart && chart.resetZoom) { chart.resetZoom(); hideReset(); } });
+    document.getElementById('resetZoom').addEventListener('click', () => { if (chart && chart.resetZoom) { chart.resetZoom(); hideReset(); } });
 
     load();
     setInterval(load, 60000); // atualiza a cada minuto
